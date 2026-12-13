@@ -4,7 +4,7 @@ import { useEffect, useState } from 'react';
 const API_BASE_URL =
   'https://studious-broccoli-gxrvgrxr4w5xcvp7-8000.app.github.dev';
 
-function Quotations({ token }) {
+function Quotations({ token, roleId }) {
   const [quotations, setQuotations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
@@ -16,7 +16,9 @@ const [formError, setFormError] = useState('');
 const [selectedQuotation, setSelectedQuotation] = useState(null);
 const [detailsLoading, setDetailsLoading] = useState(false);
 const [detailsError, setDetailsError] = useState('');
-
+const [auditLogs, setAuditLogs] = useState([]);
+const [auditLoading, setAuditLoading] = useState(false);
+const [auditError, setAuditError] = useState('');
 const [formData, setFormData] = useState({
   customer_name: '',
   customer_email: '',
@@ -29,6 +31,7 @@ const [formData, setFormData] = useState({
     },
   ],
 });
+const [isEditingQuotation, setIsEditingQuotation] = useState(false);
 
   const fetchQuotations = async () => {
     setLoading(true);
@@ -86,6 +89,7 @@ const [formData, setFormData] = useState({
     }
 
     setSelectedQuotation(data);
+    fetchAuditLogs(quotationId);
   } catch (err) {
     setDetailsError(err.message);
   } finally {
@@ -93,6 +97,38 @@ const [formData, setFormData] = useState({
   }
 };
 
+const fetchAuditLogs = async (quotationId) => {
+  setAuditLoading(true);
+  setAuditError('');
+  setAuditLogs([]);
+
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/quotations/${quotationId}/audit-logs`,
+      {
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        typeof data.detail === 'string'
+          ? data.detail
+          : 'Unable to load activity history.'
+      );
+    }
+
+    setAuditLogs(data);
+  } catch (err) {
+    setAuditError(err.message);
+  } finally {
+    setAuditLoading(false);
+  }
+};
 
   const handleFormChange = (e) => {
     const { name, value } = e.target;
@@ -142,50 +178,154 @@ const [formData, setFormData] = useState({
     }, 0);
   };
 
-  const handleCreateQuotation = async (e) => {
-    e.preventDefault();
+  const handleSubmitQuotation = async () => {
+  if (!selectedQuotation) return;
 
-    setSaving(true);
-    setFormError('');
+  const quotationId = selectedQuotation.id;
 
-    try {
-      const payload = {
-        customer_name: formData.customer_name.trim(),
-        customer_email: formData.customer_email.trim() || null,
-        valid_until: formData.valid_until,
-        items: formData.items.map((item) => ({
-          description: item.description.trim(),
-          quantity: Number(item.quantity),
-          unit_price: Number(item.unit_price),
-        })),
-      };
+  setSaving(true);
+  setDetailsError('');
 
-      const response = await fetch(
-        `${API_BASE_URL}/quotations/`,
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify(payload),
-        }
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/quotations/${quotationId}/submit`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${token}`,
+        },
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(data.detail || 'Failed to submit quotation.');
+    }
+
+    await fetchQuotations();
+    await openQuotationDetails(quotationId);
+
+  } catch (err) {
+    setDetailsError(err.message);
+  } finally {
+    setSaving(false);
+  }
+};
+
+
+const handleEditQuotation = () => {
+  if (!selectedQuotation) return;
+
+  setFormData({
+    customer_name: selectedQuotation.customer_name,
+    customer_email: selectedQuotation.customer_email || '',
+    valid_until: selectedQuotation.valid_until,
+    items: selectedQuotation.items.map((item) => ({
+      description: item.description,
+      quantity: Number(item.quantity),
+      unit_price: Number(item.unit_price),
+    })),
+  });
+
+  setIsEditingQuotation(true);
+  setFormError('');
+  setShowForm(true);
+};
+
+
+const handleRequestRevision = async (comment) => {
+  if (!selectedQuotation) return;
+
+  const quotationId = selectedQuotation.id;
+
+  setSaving(true);
+  setDetailsError('');
+
+  try {
+    const response = await fetch(
+      `${API_BASE_URL}/quotations/${quotationId}/request-revision`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          comment: comment.trim(),
+        }),
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      throw new Error(
+        data.detail || 'Failed to request revision.'
       );
+    }
 
-      const data = await response.json();
+    await fetchQuotations();
+    await openQuotationDetails(quotationId);
 
-      if (!response.ok) {
-  const errorMessage = Array.isArray(data.detail)
-    ? data.detail.map((err) => err.msg).join(', ')
-    : typeof data.detail === 'string'
-      ? data.detail
-      : 'Unable to create quotation.';
+  } catch (err) {
+    setDetailsError(err.message);
+  } finally {
+    setSaving(false);
+  }
+};
 
-  throw new Error(errorMessage);
-}
 
-      await fetchQuotations();
+const handleCreateQuotation = async (e) => {
+  e.preventDefault();
 
+  setSaving(true);
+  setFormError('');
+
+  try {
+    const payload = {
+      customer_name: formData.customer_name.trim(),
+      customer_email: formData.customer_email.trim() || null,
+      valid_until: formData.valid_until,
+      items: formData.items.map((item) => ({
+        description: item.description.trim(),
+        quantity: Number(item.quantity),
+        unit_price: Number(item.unit_price),
+      })),
+    };
+
+    const url = isEditingQuotation
+      ? `${API_BASE_URL}/quotations/${selectedQuotation.id}/revise`
+      : `${API_BASE_URL}/quotations/`;
+
+    const response = await fetch(url, {
+      method: isEditingQuotation ? 'PUT' : 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${token}`,
+      },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      const errorMessage = Array.isArray(data.detail)
+        ? data.detail.map((err) => err.msg).join(', ')
+        : typeof data.detail === 'string'
+          ? data.detail
+          : 'Unable to save quotation.';
+
+      throw new Error(errorMessage);
+    }
+
+    await fetchQuotations();
+
+    if (isEditingQuotation) {
+      setIsEditingQuotation(false);
+      setShowForm(false);
+      await openQuotationDetails(selectedQuotation.id);
+    } else {
       setFormData({
         customer_name: '',
         customer_email: '',
@@ -200,15 +340,15 @@ const [formData, setFormData] = useState({
       });
 
       setShowForm(false);
-
-    } catch (err) {
-      setFormError(
-        err.message || 'Unable to create quotation.'
-      );
-    } finally {
-      setSaving(false);
     }
-  };
+
+  } catch (err) {
+    setFormError(err.message || 'Unable to save quotation.');
+  } finally {
+    setSaving(false);
+  }
+};
+
 
 
   useEffect(() => {
@@ -276,14 +416,60 @@ const [formData, setFormData] = useState({
           <h6>{selectedQuotation.customer_email || 'Not provided'}</h6>
         </div>
 
-        <div className="col-md-4">
-          <small className="text-muted">Status</small>
-          <h6>
-            <span className="badge bg-secondary">
-              {selectedQuotation.status}
-            </span>
-          </h6>
-        </div>
+        
+
+<div className="col-md-4">
+  <small className="text-muted">Status</small>
+  <h6>
+    <span className="badge bg-secondary">
+      {selectedQuotation.status}
+    </span>
+  </h6>
+  {selectedQuotation.status === 'SUBMITTED' &&
+  auditLogs.filter(
+    (log) =>
+      log.action === 'QUOTATION_SUBMITTED' ||
+      log.action === 'QUOTATION_RESUBMITTED'
+  ).slice(-1)[0]?.action === 'QUOTATION_RESUBMITTED' && (
+    <span className="badge bg-info text-dark mt-1">
+      Resubmitted
+    </span>
+)}
+
+  {(selectedQuotation.status === 'DRAFT' ||
+  selectedQuotation.status === 'REVISION_REQUESTED') && (
+    <button
+      className="btn btn-primary btn-sm mt-2"
+      onClick={handleSubmitQuotation}
+      disabled={saving}
+    >
+      {saving
+  ? 'Submitting...'
+  : selectedQuotation.status === 'REVISION_REQUESTED'
+    ? 'Resubmit Quotation'
+    : 'Submit Quotation'}
+    </button>
+  )}
+
+  {selectedQuotation.status === 'SUBMITTED' && roleId === 3 && (
+    <button
+      className="btn btn-warning btn-sm mt-2"
+      onClick={() => {
+        const comment = window.prompt(
+          'Enter the reason for requesting revision:'
+        );
+
+        if (comment && comment.trim()) {
+          handleRequestRevision(comment);
+        }
+      }}
+      disabled={saving}
+    >
+      Request Revision
+    </button>
+  )}
+</div>
+
 
         <div className="col-md-4 mt-3">
           <small className="text-muted">Quotation Date</small>
@@ -295,6 +481,16 @@ const [formData, setFormData] = useState({
           <h6>{selectedQuotation.valid_until}</h6>
         </div>
       </div>
+
+      {selectedQuotation.status === 'REVISION_REQUESTED' && (
+  <button
+    className="btn btn-primary btn-sm mb-3"
+    onClick={handleEditQuotation}
+  >
+    <i className="bi bi-pencil me-2"></i>
+    Edit Quotation
+  </button>
+)}
 
       <h5 className="mb-3">Items</h5>
 
@@ -331,10 +527,56 @@ const [formData, setFormData] = useState({
     </div>
   </div>
 )}
+<hr className="my-4" />
+
+<h5 className="fw-bold mb-3">Activity History</h5>
+
+{auditLoading && (
+  <p className="text-muted">Loading activity history...</p>
+)}
+
+{auditError && (
+  <div className="alert alert-danger">
+    {auditError}
+  </div>
+)}
+
+{!auditLoading && !auditError && auditLogs.length === 0 && (
+  <p className="text-muted">No activity recorded yet.</p>
+)}
+
+{!auditLoading && auditLogs.length > 0 && (
+  <div className="list-group">
+    {auditLogs.map((log) => (
+      <div
+        key={log.id}
+        className="list-group-item"
+      >
+        <div className="d-flex justify-content-between flex-wrap gap-2">
+          <strong>
+            {log.action.replaceAll('_', ' ')}
+          </strong>
+
+          <small className="text-muted">
+            {new Date(log.created_at).toLocaleString()}
+          </small>
+        </div>
+
+        {log.details && (
+          <p className="text-muted mb-0 mt-1">
+            {log.details}
+          </p>
+        )}
+      </div>
+    ))}
+  </div>
+)}
         {showForm && (
   <div className="card shadow-sm border-0 mb-4">
     <div className="card-body p-4">
-      <h4 className="mb-4">Create New Quotation</h4>
+      <h4 className="mb-4">
+  {isEditingQuotation ? 'Edit Quotation' : 'Create New Quotation'}
+</h4>
 
       {formError && (
         <div className="alert alert-danger">{formError}</div>
@@ -457,14 +699,19 @@ const [formData, setFormData] = useState({
             className="btn btn-primary"
             disabled={saving}
           >
-            {saving ? 'Creating...' : 'Create Quotation'}
+            {saving
+  ? (isEditingQuotation ? 'Saving Changes...' : 'Creating...')
+  : (isEditingQuotation ? 'Save Changes' : 'Create Quotation')}
           </button>
 
-          <button
+                    <button
             type="button"
-            className="btn btn-light"
-            onClick={() => setShowForm(false)}
-            disabled={saving}
+            className="btn btn-secondary"
+            onClick={() => {
+              setShowForm(false);
+              setIsEditingQuotation(false);
+              setFormError('');
+            }}
           >
             Cancel
           </button>

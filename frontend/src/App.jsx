@@ -257,7 +257,7 @@ if (user) {
 
                  </>
         ) : activePage === 'Quotations' ? (
-          <Quotations token={token} />
+          <Quotations token={token} roleId={user.role_id} />
         ) : (
           <div className="card border-0 shadow-sm">
             <div className="card-body p-5 text-center">

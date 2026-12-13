@@ -7,13 +7,15 @@ from fastapi import APIRouter, Depends, HTTPException, status, Body
 from sqlalchemy.orm import Session, joinedload
 
 from app.database import SessionLocal
-from app.models import Quotation, QuotationItem
+from app.models import Quotation, QuotationItem, AuditLog
 
 from app.schemas.quotation import (
     QuotationCreate,
     QuotationUpdate,
     QuotationResponse,
 )
+
+from app.schemas.audit_log import AuditLogResponse
 
 from app.routes.auth import get_current_user
 from app.services.workflow_service import validate_workflow_action
@@ -260,6 +262,7 @@ def update_quotation(
 # SUBMIT QUOTATION
 # --------------------------------------------------
 
+
 @router.post("/{quotation_id}/submit")
 def submit_quotation(
     quotation_id: int,
@@ -283,21 +286,42 @@ def submit_quotation(
         )
 
     try:
+        previous_status = quotation.status
+
         validate_workflow_action(
             current_user.role.name,
-            quotation.status,
+            previous_status,
             "SUBMITTED"
         )
 
+        if previous_status == "REVISION_REQUESTED":
+            action = "QUOTATION_RESUBMITTED"
+            message = "Quotation resubmitted for approval successfully."
+            details = "Quotation resubmitted after requested revision."
+        else:
+            action = "QUOTATION_SUBMITTED"
+            message = "Quotation submitted for approval successfully."
+            details = "Initial quotation submission."
+
         quotation.status = "SUBMITTED"
+
+        audit_entry = AuditLog(
+            quotation_id=quotation.id,
+            performed_by=current_user.id,
+            action=action,
+            details=details
+        )
+
+        db.add(audit_entry)
 
         db.commit()
         db.refresh(quotation)
 
         return {
-            "message": "Quotation submitted for approval successfully.",
+            "message": message,
             "quotation_number": quotation.quotation_number,
-            "status": quotation.status
+            "status": quotation.status,
+            "action": action
         }
 
     except ValueError as error:
@@ -313,7 +337,6 @@ def submit_quotation(
             status_code=403,
             detail=str(error)
         )
-
 
 # --------------------------------------------------
 # APPROVE QUOTATION
@@ -459,3 +482,46 @@ def request_quotation_revision(
             status_code=403,
             detail=str(error)
         )
+
+
+
+# --------------------------------------------------
+# GET QUOTATION AUDIT HISTORY
+# --------------------------------------------------
+
+@router.get(
+    "/{quotation_id}/audit-logs",
+    response_model=list[AuditLogResponse]
+)
+def get_quotation_audit_logs(
+    quotation_id: int,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    quotation = db.query(Quotation).filter(
+        Quotation.id == quotation_id
+    ).first()
+
+    if not quotation:
+        raise HTTPException(
+            status_code=404,
+            detail="Quotation not found."
+        )
+
+    if (
+        current_user.role.name == "Employee"
+        and quotation.created_by != current_user.id
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="You cannot access this quotation's audit history."
+        )
+
+    audit_logs = db.query(AuditLog).filter(
+        AuditLog.quotation_id == quotation_id
+    ).order_by(
+        AuditLog.created_at.asc()
+    ).all()
+
+    return audit_logs
+
